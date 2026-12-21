@@ -7,6 +7,7 @@ const {
   login,
   profile,
   getAllUsers,
+  getUserById,
   updateProfile,
   updateUser,
   deleteUser,
@@ -24,6 +25,7 @@ router.post("/register", upload.single("user_profile"), register);
 router.post("/login", login);
 
 router.get("/users", protect, getAllUsers);
+router.get("/user/:id", protect, getUserById);
 router.get("/profile", protect, profile);
 
 router.put("/profile", protect, upload.single("user_profile"), updateProfile);

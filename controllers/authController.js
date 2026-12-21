@@ -4,32 +4,57 @@ const db = require("../db");
 const fs = require("fs");
 const path = require("path");
 
+const ALLOWED_STATUSES = ["active", "inactive"];
+const USER_PUBLIC_FIELDS =
+  "id, name, email, phone, status, user_profile, created_at, updated_at";
+
+const removeUploadedFile = (filename) => {
+  if (!filename) return;
+  const filePath = path.join(__dirname, "../uploads", filename);
+  if (fs.existsSync(filePath)) {
+    fs.unlinkSync(filePath);
+  }
+};
+
 // REGISTER
 exports.register = async (req, res) => {
   try {
-    const { fname, email, phone, role, password } = req.body;
+    const { name, email, phone, status, password } = req.body || {};
 
-    if (!fname || !email || !phone || !role || !password) {
-      if (req.file) {
-        const filePath = path.join(__dirname, "../uploads", req.file.filename);
-        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-      }
+    if (!name || !name.trim() || !email || !email.trim() || !password) {
+      if (req.file) removeUploadedFile(req.file.filename);
       return res.status(400).json({
-        message: "fname, email, phone, role and password are required",
+        message: "name, email and password are required",
       });
     }
 
+    const userStatus =
+      status !== undefined && status !== null && status !== ""
+        ? status
+        : "active";
+
+    if (!ALLOWED_STATUSES.includes(userStatus)) {
+      if (req.file) removeUploadedFile(req.file.filename);
+      return res.status(400).json({
+        message: "status must be either 'active' or 'inactive'",
+      });
+    }
+
+    const trimmedName = name.trim();
+    const trimmedEmail = email.trim();
+    const normalizedPhone =
+      phone !== undefined && phone !== null && String(phone).trim() !== ""
+        ? String(phone).trim()
+        : null;
+
     // check existing user
     const [existingUser] = await db.query(
-      "SELECT * FROM users WHERE email = ?",
-      [email]
+      "SELECT id FROM users WHERE email = ?",
+      [trimmedEmail]
     );
 
     if (existingUser.length > 0) {
-      if (req.file) {
-        const filePath = path.join(__dirname, "../uploads", req.file.filename);
-        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-      }
+      if (req.file) removeUploadedFile(req.file.filename);
       return res.status(400).json({
         message: "User already exists",
       });
@@ -42,20 +67,29 @@ exports.register = async (req, res) => {
     const user_profile = req.file ? req.file.filename : null;
 
     // insert user
-    await db.query(
-      "INSERT INTO users (fname, email, phone, role, password, user_profile) VALUES (?, ?, ?, ?, ?, ?)",
-      [fname, email, phone, role, hashedPassword, user_profile]
+    const [result] = await db.query(
+      "INSERT INTO users (name, email, phone, status, password, user_profile) VALUES (?, ?, ?, ?, ?, ?)",
+      [
+        trimmedName,
+        trimmedEmail,
+        normalizedPhone,
+        userStatus,
+        hashedPassword,
+        user_profile,
+      ]
+    );
+
+    const [createdUsers] = await db.query(
+      `SELECT ${USER_PUBLIC_FIELDS} FROM users WHERE id = ?`,
+      [result.insertId]
     );
 
     res.status(201).json({
       message: "Register successful",
+      user: createdUsers[0],
     });
-
   } catch (error) {
-    if (req.file) {
-      const filePath = path.join(__dirname, "../uploads", req.file.filename);
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-    }
+    if (req.file) removeUploadedFile(req.file.filename);
     res.status(500).json({
       message: error.message,
     });
@@ -65,18 +99,17 @@ exports.register = async (req, res) => {
 // LOGIN
 exports.login = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
 
-    if (!email || !password) {
+    if (!email || !email.trim() || !password) {
       return res.status(400).json({
         message: "email and password are required",
       });
     }
 
-    const [users] = await db.query(
-      "SELECT * FROM users WHERE email = ?",
-      [email]
-    );
+    const [users] = await db.query("SELECT * FROM users WHERE email = ?", [
+      email.trim(),
+    ]);
 
     if (users.length === 0) {
       return res.status(400).json({
@@ -87,14 +120,18 @@ exports.login = async (req, res) => {
     const user = users[0];
 
     // compare password
-    const isMatch = await bcrypt.compare(
-      password,
-      user.password
-    );
+    const isMatch = await bcrypt.compare(password, user.password);
 
     if (!isMatch) {
       return res.status(400).json({
         message: "Invalid email or password",
+      });
+    }
+
+    // block inactive accounts
+    if (user.status === "inactive") {
+      return res.status(403).json({
+        message: "Account is inactive. Please contact administrator.",
       });
     }
 
@@ -103,7 +140,7 @@ exports.login = async (req, res) => {
       {
         id: user.id,
         email: user.email,
-        role: user.role,
+        status: user.status,
       },
       process.env.JWT_SECRET || "school_management_secret_key",
       {
@@ -116,14 +153,15 @@ exports.login = async (req, res) => {
       token,
       user: {
         id: user.id,
-        fname: user.fname,
+        name: user.name,
         email: user.email,
         phone: user.phone,
-        role: user.role,
+        status: user.status,
         user_profile: user.user_profile,
+        created_at: user.created_at,
+        updated_at: user.updated_at,
       },
     });
-
   } catch (error) {
     res.status(500).json({
       message: error.message,
@@ -131,11 +169,11 @@ exports.login = async (req, res) => {
   }
 };
 
-// GET ALL AUTH USERS (users table — register/login wale)
+// GET ALL AUTH USERS
 exports.getAllUsers = async (req, res) => {
   try {
     const [users] = await db.query(
-      "SELECT id, fname, email, phone, role, user_profile FROM users"
+      `SELECT ${USER_PUBLIC_FIELDS} FROM users`
     );
 
     res.status(200).json({
@@ -150,11 +188,35 @@ exports.getAllUsers = async (req, res) => {
   }
 };
 
+// GET USER BY ID
+exports.getUserById = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [users] = await db.query(
+      `SELECT ${USER_PUBLIC_FIELDS} FROM users WHERE id = ?`,
+      [id]
+    );
+
+    if (users.length === 0) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    res.status(200).json({
+      success: true,
+      data: users[0],
+    });
+  } catch (error) {
+    res.status(500).json({
+      message: error.message,
+    });
+  }
+};
+
 // PROFILE
 exports.profile = async (req, res) => {
   try {
     const [users] = await db.query(
-      "SELECT id, fname, email, phone, role, user_profile FROM users WHERE id = ?",
+      `SELECT ${USER_PUBLIC_FIELDS} FROM users WHERE id = ?`,
       [req.user.id]
     );
 
@@ -163,7 +225,6 @@ exports.profile = async (req, res) => {
     }
 
     res.status(200).json(users[0]);
-
   } catch (error) {
     res.status(500).json({
       message: error.message,
@@ -175,37 +236,48 @@ exports.profile = async (req, res) => {
 exports.updateProfile = async (req, res) => {
   try {
     const userId = req.user.id;
-    const { fname, email, phone, password } = req.body;
+    const { name, email, phone, password } = req.body || {};
 
     // Check if user exists
     const [users] = await db.query("SELECT * FROM users WHERE id = ?", [userId]);
     if (users.length === 0) {
-      if (req.file) {
-        const filePath = path.join(__dirname, "../uploads", req.file.filename);
-        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-      }
+      if (req.file) removeUploadedFile(req.file.filename);
       return res.status(404).json({ message: "User not found" });
     }
 
     const user = users[0];
 
+    const updatedName =
+      name !== undefined ? String(name).trim() : user.name;
+    const updatedEmail =
+      email !== undefined ? String(email).trim() : user.email;
+    const updatedPhone =
+      phone !== undefined
+        ? phone === null || String(phone).trim() === ""
+          ? null
+          : String(phone).trim()
+        : user.phone;
+
+    if (!updatedName || !updatedEmail) {
+      if (req.file) removeUploadedFile(req.file.filename);
+      return res.status(400).json({
+        message: "name and email cannot be empty",
+      });
+    }
+
     // Check email uniqueness if email is changing
-    if (email && email !== user.email) {
-      const [existingUser] = await db.query("SELECT * FROM users WHERE email = ?", [email]);
+    if (updatedEmail !== user.email) {
+      const [existingUser] = await db.query(
+        "SELECT id FROM users WHERE email = ? AND id != ?",
+        [updatedEmail, userId]
+      );
       if (existingUser.length > 0) {
-        if (req.file) {
-          const filePath = path.join(__dirname, "../uploads", req.file.filename);
-          if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-        }
+        if (req.file) removeUploadedFile(req.file.filename);
         return res.status(400).json({ message: "Email already in use" });
       }
     }
 
-    const updatedFname = fname !== undefined ? fname : user.fname;
-    const updatedEmail = email !== undefined ? email : user.email;
-    const updatedPhone = phone !== undefined ? phone : user.phone;
     let updatedPassword = user.password;
-
     if (password) {
       const salt = await bcrypt.genSalt(10);
       updatedPassword = await bcrypt.hash(password, salt);
@@ -213,46 +285,46 @@ exports.updateProfile = async (req, res) => {
 
     const oldImg = user.user_profile;
     let updatedUserProfile = oldImg;
+    let shouldDeleteOldImg = false;
 
     if (req.file) {
       updatedUserProfile = req.file.filename;
-      if (oldImg) {
-        const oldFilePath = path.join(__dirname, "../uploads", oldImg);
-        if (fs.existsSync(oldFilePath)) {
-          fs.unlinkSync(oldFilePath);
-        }
-      }
-    } else if (req.body.user_profile === null || req.body.user_profile === "null") {
+      shouldDeleteOldImg = true;
+    } else if (
+      req.body &&
+      (req.body.user_profile === null || req.body.user_profile === "null")
+    ) {
       updatedUserProfile = null;
-      if (oldImg) {
-        const oldFilePath = path.join(__dirname, "../uploads", oldImg);
-        if (fs.existsSync(oldFilePath)) {
-          fs.unlinkSync(oldFilePath);
-        }
-      }
+      shouldDeleteOldImg = true;
     }
 
     await db.query(
-      "UPDATE users SET fname = ?, email = ?, phone = ?, password = ?, user_profile = ? WHERE id = ?",
-      [updatedFname, updatedEmail, updatedPhone, updatedPassword, updatedUserProfile, userId]
+      "UPDATE users SET name = ?, email = ?, phone = ?, password = ?, user_profile = ? WHERE id = ?",
+      [
+        updatedName,
+        updatedEmail,
+        updatedPhone,
+        updatedPassword,
+        updatedUserProfile,
+        userId,
+      ]
+    );
+
+    if (shouldDeleteOldImg && oldImg) {
+      removeUploadedFile(oldImg);
+    }
+
+    const [updatedUsers] = await db.query(
+      `SELECT ${USER_PUBLIC_FIELDS} FROM users WHERE id = ?`,
+      [userId]
     );
 
     res.status(200).json({
       message: "Profile updated successfully",
-      user: {
-        id: userId,
-        fname: updatedFname,
-        email: updatedEmail,
-        phone: updatedPhone,
-        role: user.role,
-        user_profile: updatedUserProfile,
-      },
+      user: updatedUsers[0],
     });
   } catch (error) {
-    if (req.file) {
-      const filePath = path.join(__dirname, "../uploads", req.file.filename);
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-    }
+    if (req.file) removeUploadedFile(req.file.filename);
     res.status(500).json({ message: error.message });
   }
 };
@@ -261,38 +333,56 @@ exports.updateProfile = async (req, res) => {
 exports.updateUser = async (req, res) => {
   try {
     const { id } = req.params;
-    const { fname, email, phone, role, password } = req.body;
+    const { name, email, phone, status, password } = req.body || {};
 
     // Check if user exists
     const [users] = await db.query("SELECT * FROM users WHERE id = ?", [id]);
     if (users.length === 0) {
-      if (req.file) {
-        const filePath = path.join(__dirname, "../uploads", req.file.filename);
-        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-      }
+      if (req.file) removeUploadedFile(req.file.filename);
       return res.status(404).json({ message: "User not found" });
     }
 
     const user = users[0];
 
+    if (status !== undefined && !ALLOWED_STATUSES.includes(status)) {
+      if (req.file) removeUploadedFile(req.file.filename);
+      return res.status(400).json({
+        message: "status must be either 'active' or 'inactive'",
+      });
+    }
+
+    const updatedName =
+      name !== undefined ? String(name).trim() : user.name;
+    const updatedEmail =
+      email !== undefined ? String(email).trim() : user.email;
+    const updatedPhone =
+      phone !== undefined
+        ? phone === null || String(phone).trim() === ""
+          ? null
+          : String(phone).trim()
+        : user.phone;
+    const updatedStatus = status !== undefined ? status : user.status;
+
+    if (!updatedName || !updatedEmail) {
+      if (req.file) removeUploadedFile(req.file.filename);
+      return res.status(400).json({
+        message: "name and email cannot be empty",
+      });
+    }
+
     // Check email uniqueness if email is changing
-    if (email && email !== user.email) {
-      const [existingUser] = await db.query("SELECT * FROM users WHERE email = ?", [email]);
+    if (updatedEmail !== user.email) {
+      const [existingUser] = await db.query(
+        "SELECT id FROM users WHERE email = ? AND id != ?",
+        [updatedEmail, id]
+      );
       if (existingUser.length > 0) {
-        if (req.file) {
-          const filePath = path.join(__dirname, "../uploads", req.file.filename);
-          if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-        }
+        if (req.file) removeUploadedFile(req.file.filename);
         return res.status(400).json({ message: "Email already in use" });
       }
     }
 
-    const updatedFname = fname !== undefined ? fname : user.fname;
-    const updatedEmail = email !== undefined ? email : user.email;
-    const updatedPhone = phone !== undefined ? phone : user.phone;
-    const updatedRole = role !== undefined ? role : user.role;
     let updatedPassword = user.password;
-
     if (password) {
       const salt = await bcrypt.genSalt(10);
       updatedPassword = await bcrypt.hash(password, salt);
@@ -300,46 +390,47 @@ exports.updateUser = async (req, res) => {
 
     const oldImg = user.user_profile;
     let updatedUserProfile = oldImg;
+    let shouldDeleteOldImg = false;
 
     if (req.file) {
       updatedUserProfile = req.file.filename;
-      if (oldImg) {
-        const oldFilePath = path.join(__dirname, "../uploads", oldImg);
-        if (fs.existsSync(oldFilePath)) {
-          fs.unlinkSync(oldFilePath);
-        }
-      }
-    } else if (req.body.user_profile === null || req.body.user_profile === "null") {
+      shouldDeleteOldImg = true;
+    } else if (
+      req.body &&
+      (req.body.user_profile === null || req.body.user_profile === "null")
+    ) {
       updatedUserProfile = null;
-      if (oldImg) {
-        const oldFilePath = path.join(__dirname, "../uploads", oldImg);
-        if (fs.existsSync(oldFilePath)) {
-          fs.unlinkSync(oldFilePath);
-        }
-      }
+      shouldDeleteOldImg = true;
     }
 
     await db.query(
-      "UPDATE users SET fname = ?, email = ?, phone = ?, role = ?, password = ?, user_profile = ? WHERE id = ?",
-      [updatedFname, updatedEmail, updatedPhone, updatedRole, updatedPassword, updatedUserProfile, id]
+      "UPDATE users SET name = ?, email = ?, phone = ?, status = ?, password = ?, user_profile = ? WHERE id = ?",
+      [
+        updatedName,
+        updatedEmail,
+        updatedPhone,
+        updatedStatus,
+        updatedPassword,
+        updatedUserProfile,
+        id,
+      ]
+    );
+
+    if (shouldDeleteOldImg && oldImg) {
+      removeUploadedFile(oldImg);
+    }
+
+    const [updatedUsers] = await db.query(
+      `SELECT ${USER_PUBLIC_FIELDS} FROM users WHERE id = ?`,
+      [id]
     );
 
     res.status(200).json({
       message: "User updated successfully",
-      user: {
-        id: parseInt(id),
-        fname: updatedFname,
-        email: updatedEmail,
-        phone: updatedPhone,
-        role: updatedRole,
-        user_profile: updatedUserProfile,
-      },
+      user: updatedUsers[0],
     });
   } catch (error) {
-    if (req.file) {
-      const filePath = path.join(__dirname, "../uploads", req.file.filename);
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-    }
+    if (req.file) removeUploadedFile(req.file.filename);
     res.status(500).json({ message: error.message });
   }
 };
@@ -356,14 +447,11 @@ exports.deleteUser = async (req, res) => {
     }
 
     const user = users[0];
-    if (user.user_profile) {
-      const filePath = path.join(__dirname, "../uploads", user.user_profile);
-      if (fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
-      }
-    }
-
     await db.query("DELETE FROM users WHERE id = ?", [id]);
+
+    if (user.user_profile) {
+      removeUploadedFile(user.user_profile);
+    }
 
     res.status(200).json({
       message: "User deleted successfully",

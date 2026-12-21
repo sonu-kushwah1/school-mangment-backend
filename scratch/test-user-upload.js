@@ -31,10 +31,10 @@ async function runTest() {
     // 1. Register a user with an initial profile image
     console.log("\n1. Testing User Registration with Profile Image...");
     const regForm = new FormData();
-    regForm.append("fname", "Test User Profile");
+    regForm.append("name", "Test User Profile");
     regForm.append("email", testEmail);
     regForm.append("phone", "9876543210");
-    regForm.append("role", "admin");
+    regForm.append("status", "active");
     regForm.append("password", testPassword);
 
     const imgBlob = new Blob([fs.readFileSync(testImgPath)], { type: "image/png" });
@@ -106,7 +106,7 @@ async function runTest() {
     // 4. Update Profile (Self) with a new image
     console.log("\n4. Testing Update Profile (Replacing Image)...");
     const updateForm = new FormData();
-    updateForm.append("fname", "Test User Profile Updated");
+    updateForm.append("name", "Test User Profile Updated");
     
     const updateImgBlob = new Blob([fs.readFileSync(updateImgPath)], { type: "image/png" });
     updateForm.append("user_profile", updateImgBlob, "user_test_avatar_new.png");

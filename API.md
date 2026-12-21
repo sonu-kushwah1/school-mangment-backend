@@ -27,15 +27,20 @@ Authorization: Bearer <token_from_login>
 ### Register
 `POST /api/auth/register`
 
+Supports JSON or `multipart/form-data` (for uploading `user_profile` image).
+
 ```json
 {
-  "fname": "Admin User",
+  "name": "Admin User",
   "email": "admin@school.com",
   "phone": "9876543210",
-  "role": "admin",
+  "status": "active",
   "password": "password123"
 }
 ```
+Required: `name`, `email`, `password` (`phone` is optional, `status` defaults to `"active"`, `status` must be `"active"` or `"inactive"`, `user_profile` optional image file)
+
+**Response:** `{ "message", "user": { id, name, email, phone, status, user_profile, created_at, updated_at } }`
 
 ### Login
 `POST /api/auth/login`
@@ -47,19 +52,22 @@ Authorization: Bearer <token_from_login>
 }
 ```
 
-**Response:** `{ "message", "token", "user": { id, fname, email, phone, role } }`
+**Response:** `{ "message", "token", "user": { id, name, email, phone, status, user_profile, created_at, updated_at } }`
 
 ### Profile (protected)
 `GET /api/auth/profile`
 
 ### Update Profile (protected)
-`PUT /api/auth/profile`
+`PUT /api/auth/profile` (supports JSON or `multipart/form-data` with `name`, `email`, `phone`, `password`, `user_profile`)
 
 ### Get All Users (protected)
 `GET /api/auth/users`
 
+### Get User by ID (protected)
+`GET /api/auth/user/:id`
+
 ### Update User by ID (protected)
-`PUT /api/auth/user/:id`
+`PUT /api/auth/user/:id` (supports JSON or `multipart/form-data` with `name`, `email`, `phone`, `status`, `password`, `user_profile`)
 
 ### Delete User by ID (protected)
 `DELETE /api/auth/user/:id`
@@ -174,7 +182,7 @@ Invoke-RestMethod http://localhost:5001/
 # Register
 Invoke-RestMethod -Method POST -Uri http://localhost:5001/api/auth/register `
   -ContentType "application/json" `
-  -Body '{"fname":"Admin","email":"admin@test.com","phone":"9999999999","role":"admin","password":"123456"}'
+  -Body '{"name":"Admin","email":"admin@test.com","phone":"9999999999","status":"active","password":"123456"}'
 
 # Login
 $login = Invoke-RestMethod -Method POST -Uri http://localhost:5001/api/auth/login `
