@@ -166,8 +166,8 @@ async function runTest() {
       throw new Error("Update user by ID failed");
     }
 
-    if (updateByIdData.user.user_profile !== null) {
-      throw new Error("user_profile was not set to null in response!");
+    if (updateByIdData.user.user_profile) {
+      throw new Error("user_profile was not cleared in response!");
     }
 
     // Verify new file is deleted

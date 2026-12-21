@@ -64,7 +64,7 @@ exports.register = async (req, res) => {
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(password, salt);
 
-    const user_profile = req.file ? req.file.filename : null;
+    const user_profile = req.file ? req.file.filename : "";
 
     // insert user
     const [result] = await db.query(
@@ -292,9 +292,11 @@ exports.updateProfile = async (req, res) => {
       shouldDeleteOldImg = true;
     } else if (
       req.body &&
-      (req.body.user_profile === null || req.body.user_profile === "null")
+      (req.body.user_profile === null ||
+        req.body.user_profile === "null" ||
+        req.body.user_profile === "")
     ) {
-      updatedUserProfile = null;
+      updatedUserProfile = "";
       shouldDeleteOldImg = true;
     }
 
@@ -397,9 +399,11 @@ exports.updateUser = async (req, res) => {
       shouldDeleteOldImg = true;
     } else if (
       req.body &&
-      (req.body.user_profile === null || req.body.user_profile === "null")
+      (req.body.user_profile === null ||
+        req.body.user_profile === "null" ||
+        req.body.user_profile === "")
     ) {
-      updatedUserProfile = null;
+      updatedUserProfile = "";
       shouldDeleteOldImg = true;
     }
 
