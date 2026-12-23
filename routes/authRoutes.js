@@ -13,6 +13,9 @@ const {
   deleteUser,
   getRolePermissions,
   updateRolePermissions,
+  forgotPassword,
+  verifyOtp,
+  resetPassword,
 } = require("../controllers/authController");
 
 const protect = require("../middleware/authMiddleware");
@@ -23,6 +26,11 @@ const authorize = require("../middleware/permissionMiddleware");
 router.post("/register", upload.single("user_profile"), register);
 
 router.post("/login", login);
+
+// password reset endpoints
+router.post("/forgot-password", forgotPassword);
+router.post("/verify-otp", verifyOtp);
+router.post("/reset-password", resetPassword);
 
 router.get("/users", protect, getAllUsers);
 router.get("/user/:id", protect, getUserById);

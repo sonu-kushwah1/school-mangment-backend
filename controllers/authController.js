@@ -1,10 +1,14 @@
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const crypto = require("crypto");
 const db = require("../db");
 const fs = require("fs");
 const path = require("path");
+const { sendOtpEmail } = require("../utils/sendEmail");
 
 const ALLOWED_STATUSES = ["active", "inactive"];
+const OTP_EXPIRY_MINUTES = 10;
+const OTP_MAX_ATTEMPTS = 5;
 const USER_PUBLIC_FIELDS =
   "id, name, email, phone, status, user_profile, created_at, updated_at";
 
@@ -533,6 +537,298 @@ exports.updateRolePermissions = async (req, res) => {
     res.status(500).json({
       success: false,
       message: error.message
+    });
+  }
+};
+
+// FORGOT PASSWORD (Send OTP to email)
+exports.forgotPassword = async (req, res) => {
+  try {
+    const { email } = req.body || {};
+
+    if (!email || !String(email).trim()) {
+      return res.status(400).json({
+        success: false,
+        message: "email is required",
+      });
+    }
+
+    const trimmedEmail = String(email).trim();
+
+    const [users] = await db.query(
+      "SELECT id, name, email, status FROM users WHERE email = ?",
+      [trimmedEmail]
+    );
+
+    if (users.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found with this email",
+      });
+    }
+
+    const user = users[0];
+
+    if (user.status === "inactive") {
+      return res.status(403).json({
+        success: false,
+        message: "Account is inactive. Please contact administrator.",
+      });
+    }
+
+    // Generate 6-digit OTP and hash it before storing
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const salt = await bcrypt.genSalt(10);
+    const otpHash = await bcrypt.hash(otp, salt);
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + OTP_EXPIRY_MINUTES * 60 * 1000);
+
+    // Replace any previous OTP for this user
+    await db.query("DELETE FROM password_reset_otps WHERE user_id = ?", [
+      user.id,
+    ]);
+
+    await db.query(
+      "INSERT INTO password_reset_otps (user_id, otp_hash, expires_at, is_verified, attempts, created_at) VALUES (?, ?, ?, 0, 0, ?)",
+      [user.id, otpHash, expiresAt, now]
+    );
+
+    const emailResult = await sendOtpEmail({
+      to: user.email,
+      name: user.name,
+      otp,
+      expiresInMinutes: OTP_EXPIRY_MINUTES,
+    });
+
+    const response = {
+      success: true,
+      message: emailResult.sent
+        ? "OTP sent to your email successfully"
+        : "OTP generated (SMTP not configured; check server console)",
+      expiresInMinutes: OTP_EXPIRY_MINUTES,
+    };
+
+    if (!emailResult.sent && process.env.NODE_ENV !== "production") {
+      response.dev_otp = otp;
+    }
+
+    res.status(200).json(response);
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+// VERIFY OTP
+exports.verifyOtp = async (req, res) => {
+  try {
+    const { email, otp } = req.body || {};
+
+    if (!email || !String(email).trim() || otp === undefined || otp === null || String(otp).trim() === "") {
+      return res.status(400).json({
+        success: false,
+        message: "email and otp are required",
+      });
+    }
+
+    const trimmedEmail = String(email).trim();
+    const otpStr = String(otp).trim();
+
+    if (!/^\d{6}$/.test(otpStr)) {
+      return res.status(400).json({
+        success: false,
+        message: "OTP must be a 6-digit code",
+      });
+    }
+
+    const [users] = await db.query(
+      "SELECT id, email FROM users WHERE email = ?",
+      [trimmedEmail]
+    );
+
+    if (users.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found with this email",
+      });
+    }
+
+    const user = users[0];
+
+    const [otpRows] = await db.query(
+      "SELECT * FROM password_reset_otps WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+      [user.id]
+    );
+
+    if (otpRows.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "No OTP request found. Please request a new OTP.",
+      });
+    }
+
+    const record = otpRows[0];
+
+    if (record.is_verified) {
+      return res.status(400).json({
+        success: false,
+        message: "OTP already verified. Please reset your password.",
+      });
+    }
+
+    if (new Date(record.expires_at).getTime() < Date.now()) {
+      await db.query("DELETE FROM password_reset_otps WHERE id = ?", [
+        record.id,
+      ]);
+      return res.status(400).json({
+        success: false,
+        message: "OTP has expired. Please request a new OTP.",
+      });
+    }
+
+    if (record.attempts >= OTP_MAX_ATTEMPTS) {
+      return res.status(429).json({
+        success: false,
+        message: "Maximum OTP attempts exceeded. Please request a new OTP.",
+      });
+    }
+
+    const isMatch = await bcrypt.compare(otpStr, record.otp_hash);
+
+    if (!isMatch) {
+      const nextAttempts = record.attempts + 1;
+      await db.query(
+        "UPDATE password_reset_otps SET attempts = ? WHERE id = ?",
+        [nextAttempts, record.id]
+      );
+      return res.status(400).json({
+        success: false,
+        message: "Invalid OTP",
+        remainingAttempts: Math.max(0, OTP_MAX_ATTEMPTS - nextAttempts),
+      });
+    }
+
+    await db.query(
+      "UPDATE password_reset_otps SET is_verified = 1 WHERE id = ?",
+      [record.id]
+    );
+
+    res.status(200).json({
+      success: true,
+      message: "OTP verified successfully. You can now reset your password.",
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+// RESET PASSWORD
+exports.resetPassword = async (req, res) => {
+  try {
+    const { email, newPassword, confirmPassword } = req.body || {};
+
+    if (!email || !String(email).trim() || !newPassword) {
+      return res.status(400).json({
+        success: false,
+        message: "email and newPassword are required",
+      });
+    }
+
+    if (confirmPassword !== undefined && newPassword !== confirmPassword) {
+      return res.status(400).json({
+        success: false,
+        message: "newPassword and confirmPassword do not match",
+      });
+    }
+
+    if (String(newPassword).length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: "Password must be at least 6 characters long",
+      });
+    }
+
+    const trimmedEmail = String(email).trim();
+
+    const [users] = await db.query(
+      "SELECT id, email FROM users WHERE email = ?",
+      [trimmedEmail]
+    );
+
+    if (users.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found with this email",
+      });
+    }
+
+    const user = users[0];
+
+    const [otpRows] = await db.query(
+      "SELECT * FROM password_reset_otps WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+      [user.id]
+    );
+
+    if (otpRows.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "No OTP request found. Please verify OTP first.",
+      });
+    }
+
+    const record = otpRows[0];
+
+    if (!record.is_verified) {
+      return res.status(400).json({
+        success: false,
+        message: "OTP is not verified. Please verify OTP first.",
+      });
+    }
+
+    if (new Date(record.expires_at).getTime() < Date.now()) {
+      await db.query("DELETE FROM password_reset_otps WHERE user_id = ?", [
+        user.id,
+      ]);
+      return res.status(400).json({
+        success: false,
+        message: "OTP has expired. Please request a new OTP.",
+      });
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const hashedPassword = await bcrypt.hash(newPassword, salt);
+
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.query("UPDATE users SET password = ? WHERE id = ?", [
+        hashedPassword,
+        user.id,
+      ]);
+      await conn.query("DELETE FROM password_reset_otps WHERE user_id = ?", [
+        user.id,
+      ]);
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+
+    res.status(200).json({
+      success: true,
+      message: "Password reset successfully. Please login with your new password.",
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message,
     });
   }
 };

@@ -72,6 +72,39 @@ Required: `name`, `email`, `password` (`phone` is optional, `status` defaults to
 ### Delete User by ID (protected)
 `DELETE /api/auth/user/:id`
 
+### Forgot Password (Send OTP)
+`POST /api/auth/forgot-password`
+
+```json
+{
+  "email": "admin@school.com"
+}
+```
+Generates a 6-digit OTP (stored hashed in `password_reset_otps`, valid for 10 minutes). Sends via SMTP if `nodemailer` is installed and `SMTP_HOST`/`SMTP_USER`/`SMTP_PASS` are configured; otherwise logs to the server console (and returns `dev_otp` when `NODE_ENV !== "production"`).
+
+### Verify OTP
+`POST /api/auth/verify-otp`
+
+```json
+{
+  "email": "admin@school.com",
+  "otp": "123456"
+}
+```
+Marks `is_verified = 1` on success. Tracks failed `attempts` (max 5).
+
+### Reset Password
+`POST /api/auth/reset-password`
+
+```json
+{
+  "email": "admin@school.com",
+  "newPassword": "newPassword123",
+  "confirmPassword": "newPassword123"
+}
+```
+Requires a verified, unexpired OTP. Updates `users.password` and deletes the OTP record inside a transaction.
+
 ---
 
 ## Employees — `/api/emp`
